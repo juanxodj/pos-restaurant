@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Models\OrderDetail;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 class KitchenController extends Controller
 {
@@ -28,6 +29,8 @@ class KitchenController extends Controller
     // Avanzar estado del plato: Pendiente -> Cocinando -> Servido
     public function updateStatus(OrderDetail $detail)
     {
+        Gate::authorize('updateStatus', $detail);
+
         if ($detail->status == 'pending') {
             $detail->update(['status' => 'cooking']);
         } elseif ($detail->status == 'cooking') {

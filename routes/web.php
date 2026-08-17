@@ -52,25 +52,32 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/pos/table/{table}', [PosController::class, 'order'])->name('pos.order');
     });
     
-    Route::post('/pos/order/{table}/add', [PosController::class, 'addToOrder'])->name('pos.add');
+     Route::post('/pos/order/{table}/add', [PosController::class, 'addToOrder'])
+         ->middleware('cash_register')->name('pos.add');
     
     // --- NUEVA RUTA: CÓDIGO DE BARRAS ---
-    Route::post('/pos/order/{table}/barcode', [PosController::class, 'addByBarcode'])->name('pos.barcode');
+     Route::post('/pos/order/{table}/barcode', [PosController::class, 'addByBarcode'])
+         ->middleware('cash_register')->name('pos.barcode');
     
     // Herramientas de Orden
     Route::get('/pos/order/{order}/precheck', [PosController::class, 'precheck'])->name('pos.precheck');
     Route::get('/pos/order/{order}/kitchen-ticket', [PosController::class, 'kitchenTicket'])->name('pos.kitchen');
-    Route::post('/pos/order/{order}/discount', [PosController::class, 'applyDiscount'])->name('pos.discount');
-    Route::post('/pos/order/{order}/move', [PosController::class, 'moveTable'])->name('pos.move');
+     Route::post('/pos/order/{order}/discount', [PosController::class, 'applyDiscount'])
+         ->middleware('cash_register')->name('pos.discount');
+     Route::post('/pos/order/{order}/move', [PosController::class, 'moveTable'])
+         ->middleware('cash_register')->name('pos.move');
     
     // División de Cuenta
     Route::get('/pos/order/{order}/split-content', [PosController::class, 'getSplitContent'])->name('pos.split.content');
     Route::post('/pos/order/{order}/split', [PosController::class, 'processSplit'])->name('pos.split');
     
     // Gestión de Items
-    Route::post('/pos/detail/{detail}/update', [PosController::class, 'updateQuantity'])->name('pos.update');
-    Route::post('/pos/detail/{detail}/note', [PosController::class, 'updateNote'])->name('pos.note');
-    Route::delete('/pos/detail/{detail}', [PosController::class, 'removeItem'])->name('pos.remove');
+     Route::post('/pos/detail/{detail}/update', [PosController::class, 'updateQuantity'])
+         ->middleware('cash_register')->name('pos.update');
+     Route::post('/pos/detail/{detail}/note', [PosController::class, 'updateNote'])
+         ->middleware('cash_register')->name('pos.note');
+     Route::delete('/pos/detail/{detail}', [PosController::class, 'removeItem'])
+         ->middleware('cash_register')->name('pos.remove');
     
     // Monitor de Cocina
     Route::get('/kitchen', [KitchenController::class, 'index'])->name('kitchen.index');
@@ -88,7 +95,8 @@ Route::middleware(['auth'])->group(function () {
     // =========================================================
     Route::middleware(['role:admin,cashier'])->group(function () {
         // Cobro Final
-        Route::post('/pos/order/{order}/checkout', [PosController::class, 'checkout'])->name('pos.checkout');
+         Route::post('/pos/order/{order}/checkout', [PosController::class, 'checkout'])
+             ->middleware('cash_register')->name('pos.checkout');
         
         // Ventas, Caja y Gastos
         Route::get('/sales', [SaleController::class, 'index'])->name('sales.index');

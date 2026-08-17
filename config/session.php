@@ -50,6 +50,12 @@ return [
     'encrypt' => env('SESSION_ENCRYPT', false),
 
     /*
+    | Laravel 13 defaults to JSON session serialization. This application
+    | stores only scalar session values and can use the safer format.
+    */
+    'serialization' => env('SESSION_SERIALIZATION', 'json'),
+
+    /*
     |--------------------------------------------------------------------------
     | Session File Location
     |--------------------------------------------------------------------------

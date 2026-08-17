@@ -17,7 +17,9 @@ use App\Services\Sunat\SunatService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 
 class PosController extends Controller
@@ -48,6 +50,9 @@ class PosController extends Controller
         }])->where('is_active', true)->get();
 
         $order = Order::where('table_id', $table->id)->where('status', 'pending')->with('details.product')->first();
+        if ($order) {
+            Gate::authorize('view', $order);
+        }
         $occupiedTableIds = Order::where('status', 'pending')->pluck('table_id');
         $freeTables = Table::whereNotIn('id', $occupiedTableIds)->where('id', '!=', $table->id)->with('area')->get();
         $clients = Client::select('id', 'name', 'document_number')->orderBy('name')->get();
@@ -59,7 +64,14 @@ class PosController extends Controller
     // --- AGREGAR POR CLIC (Normal) ---
     public function addToOrder(Request $request, Table $table)
     {
-        $product = Product::findOrFail($request->product_id);
+        $validated = $request->validate([
+            'product_id' => ['required', 'integer', 'exists:products,id'],
+        ]);
+
+        $product = Product::whereKey($validated['product_id'])
+            ->where('is_active', true)
+            ->where('is_saleable', true)
+            ->firstOrFail();
         $this->addItemToTable($table, $product);
         return $this->getCartHtml($table);
     }
@@ -67,7 +79,7 @@ class PosController extends Controller
     // --- AGREGAR POR CÓDIGO DE BARRAS (Nuevo) ---
     public function addByBarcode(Request $request, Table $table)
     {
-        $request->validate(['barcode' => 'required']);
+        $request->validate(['barcode' => 'required|string|max:50']);
 
         $product = Product::where('barcode', $request->barcode)
                           ->where('is_active', true)
@@ -92,6 +104,7 @@ class PosController extends Controller
                 ['table_id' => $table->id, 'status' => 'pending'], 
                 ['user_id' => auth()->id() ?? 1, 'total' => 0]
             );
+            Gate::authorize('update', $order);
 
             $detail = $order->details()->where('product_id', $product->id)->first();
 
@@ -112,7 +125,10 @@ class PosController extends Controller
     // --- ACTUALIZAR CANTIDAD (Corregido para devolver HTML) ---
     public function updateQuantity(Request $request, OrderDetail $detail)
     {
-        $newQty = $request->quantity;
+        Gate::authorize('update', $detail);
+        $newQty = $request->validate([
+            'quantity' => ['required', 'integer', 'min:0', 'max:999'],
+        ])['quantity'];
         $order = $detail->order;
         
         if ($newQty < 1) { 
@@ -128,13 +144,18 @@ class PosController extends Controller
     // --- ACTUALIZAR NOTA (Corregido para devolver HTML) ---
     public function updateNote(Request $request, OrderDetail $detail) 
     { 
-        $detail->update(['note' => $request->note]); 
+        Gate::authorize('update', $detail);
+        $validated = $request->validate([
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+        $detail->update(['note' => $validated['note']]);
         return $this->getCartHtml($detail->order->table); 
     }
 
     // --- ELIMINAR ITEM (Corregido para devolver HTML) ---
     public function removeItem(OrderDetail $detail) 
     { 
+        Gate::authorize('delete', $detail);
         $order = $detail->order; 
         $detail->delete(); 
         $this->recalculateTotal($order); 
@@ -144,36 +165,77 @@ class PosController extends Controller
     // --- APLICAR DESCUENTO (Corregido para devolver HTML) ---
     public function applyDiscount(Request $request, Order $order) 
     { 
-        $order->discount = $request->input('discount', 0); 
-        $order->tip = $request->input('tip', 0); 
+        Gate::authorize('update', $order);
+        $validated = $request->validate([
+            'discount' => ['nullable', 'numeric', 'min:0'],
+            'tip' => ['nullable', 'numeric', 'min:0'],
+        ]);
+        $subtotal = $order->details()->get()->sum(fn ($detail) => $detail->price * $detail->quantity);
+        if (($validated['discount'] ?? 0) > $subtotal) {
+            throw ValidationException::withMessages([
+                'discount' => 'El descuento no puede superar el subtotal de la orden.',
+            ]);
+        }
+        $order->discount = $validated['discount'] ?? 0;
+        $order->tip = $validated['tip'] ?? 0;
         $order->save(); 
         $this->recalculateTotal($order); 
         return $this->getCartHtml($order->table); 
     }
     
     public function moveTable(Request $request, Order $order) {
-        $request->validate(['target_table_id' => 'required|exists:tables,id']);
-        if (Order::where('table_id', $request->target_table_id)->where('status', 'pending')->exists()) return redirect()->back()->with('error', 'Ocupada.');
-        $order->table_id = $request->target_table_id; $order->save();
-        return redirect()->route('pos.order', $request->target_table_id);
+        Gate::authorize('update', $order);
+        $validated = $request->validate(['target_table_id' => 'required|integer|exists:tables,id']);
+        if ((int) $validated['target_table_id'] === (int) $order->table_id) {
+            return redirect()->back()->with('error', 'La mesa destino debe ser diferente.');
+        }
+        if (Order::where('table_id', $validated['target_table_id'])->where('status', 'pending')->exists()) {
+            return redirect()->back()->with('error', 'Ocupada.');
+        }
+        $order->update(['table_id' => $validated['target_table_id']]);
+        return redirect()->route('pos.order', $validated['target_table_id']);
     }
 
-    public function getSplitContent(Order $order) { return view('pos.partials.split_content', compact('order')); }
-    public function processSplit(Request $request, Order $order) { return redirect()->back(); }
-    public function precheck(Order $order) { $settings = Setting::pluck('value', 'key')->toArray(); return view('sales.ticket', compact('order', 'settings')); }
-    public function kitchenTicket(Order $order) { return view('sales.kitchen_ticket', compact('order')); }
+    public function getSplitContent(Order $order) { Gate::authorize('view', $order); return view('pos.partials.split_content', compact('order')); }
+    public function processSplit(Request $request, Order $order) { Gate::authorize('update', $order); return redirect()->back(); }
+    public function precheck(Order $order) { Gate::authorize('view', $order); $settings = Setting::pluck('value', 'key')->toArray(); return view('sales.ticket', compact('order', 'settings')); }
+    public function kitchenTicket(Order $order) { Gate::authorize('view', $order); return view('sales.kitchen_ticket', compact('order')); }
 
     public function checkout(Request $request, Order $order)
     {
-        if($order->status !== 'pending') return redirect()->route('pos.index')->with('error', 'Orden cerrada.');
+        Gate::authorize('checkout', $order);
 
-        $method = $request->input('payment_method', 'cash');
-        $received = $method === 'cash' ? $request->input('received_amount') : $order->total;
-        $change = max(0, $received - $order->total);
-        $clientId = $request->input('client_id');
-        $clientName = $clientId ? Client::find($clientId)->name : ($request->input('client_name') ?? 'Público');
-        $documentType = $request->input('document_type', 'Ticket');
-        $clientDocument = $request->input('client_document');
+        $validated = $request->validate([
+            'payment_method' => ['required', 'in:cash,card'],
+            'received_amount' => ['nullable', 'numeric', 'min:0'],
+            'client_id' => ['nullable', 'integer', 'exists:clients,id'],
+            'client_name' => ['nullable', 'string', 'max:255'],
+            'client_document' => ['nullable', 'string', 'max:20'],
+            'document_type' => ['required', 'in:Ticket,Boleta,Factura'],
+        ]);
+
+        $order->load('details.product');
+        if ($order->details->isEmpty()) {
+            return redirect()->back()->with('error', 'No se puede cobrar una orden sin productos.');
+        }
+
+        $subtotal = $order->details->sum(fn ($detail) => $detail->price * $detail->quantity);
+        $total = max(0, $subtotal - ($order->discount ?? 0) + ($order->tip ?? 0));
+        $method = $validated['payment_method'];
+        $received = $method === 'cash' ? (float) ($validated['received_amount'] ?? 0) : $total;
+
+        if ($method === 'cash' && $received < $total) {
+            throw ValidationException::withMessages([
+                'received_amount' => 'El monto recibido no puede ser menor al total de la orden.',
+            ]);
+        }
+
+        $change = max(0, $received - $total);
+        $clientId = $validated['client_id'] ?? null;
+        $client = $clientId ? Client::findOrFail($clientId) : null;
+        $clientName = $client?->name ?? ($validated['client_name'] ?? 'Público');
+        $documentType = $validated['document_type'];
+        $clientDocument = $validated['client_document'] ?? null;
 
         // Validación específica para Factura (Perú): requiere RUC (11 dígitos) y razón social
         if ($documentType === 'Factura') {
@@ -186,7 +248,7 @@ class PosController extends Controller
             }
         }
 
-        DB::transaction(function() use ($order, $method, $received, $change, $request, $clientId, $clientName, $documentType, $clientDocument) {
+        DB::transaction(function() use ($order, $method, $received, $change, $clientId, $clientName, $documentType, $clientDocument, $total) {
             // 1. Calcular IGV (Perú 18%) si es comprobante electrónico
             $config = new SunatConfig();
             $igvFactor = $config->igvFactor();
@@ -195,8 +257,8 @@ class PosController extends Controller
             $totalGravada = 0;
             $igv = 0;
             if ($isElectronic) {
-                $totalGravada = round((float) $order->total / (1 + $igvFactor), 2);
-                $igv = round((float) $order->total - $totalGravada, 2);
+                $totalGravada = round($total / (1 + $igvFactor), 2);
+                $igv = round($total - $totalGravada, 2);
             }
 
             // 2. Asignar serie y correlativo si es electrónico
@@ -214,6 +276,7 @@ class PosController extends Controller
                 'payment_method' => $method,
                 'received_amount' => $received,
                 'change_amount' => $change,
+                'total' => $total,
                 'document_type' => $documentType,
                 'client_id' => $clientId,
                 'client_name' => $clientName,
@@ -226,30 +289,42 @@ class PosController extends Controller
                 'subtotal' => $totalGravada,
                 'igv' => $igv,
                 'total_gravada' => $totalGravada,
-                'sunat_status' => $isElectronic ? 'PENDING' : null,
+                'sunat_status' => $isElectronic ? 'PENDING' : 'NOT_APPLICABLE',
             ]);
 
             foreach($order->details as $detail) {
-                $product = $detail->product;
-                $ingredients = $product->ingredients;
+                $product = Product::whereKey($detail->product_id)->lockForUpdate()->firstOrFail();
+                $ingredients = $product->ingredients()->get();
 
                 if ($ingredients->count() > 0) {
                     foreach ($ingredients as $ingredient) {
                         $qtyToDeduct = $ingredient->pivot->quantity * $detail->quantity;
+                        if (!is_null($ingredient->stock) && $ingredient->stock < $qtyToDeduct) {
+                            throw ValidationException::withMessages([
+                                'order' => "Stock insuficiente para {$ingredient->name}.",
+                            ]);
+                        }
                         $oldStock = $ingredient->stock;
-                        $ingredient->decrement('stock', $qtyToDeduct);
+                        if (!is_null($ingredient->stock)) {
+                            $ingredient->decrement('stock', $qtyToDeduct);
+                        }
                         InventoryLog::create([
                             'product_id' => $ingredient->id,
                             'user_id' => Auth::id(),
                             'type' => 'sale',
                             'quantity' => -$qtyToDeduct,
                             'old_stock' => $oldStock,
-                            'new_stock' => $oldStock - $qtyToDeduct,
+                            'new_stock' => is_null($oldStock) ? null : $oldStock - $qtyToDeduct,
                             'note' => 'Venta: ' . $product->name . ' (Orden #' . $order->id . ')'
                         ]);
                     }
                 } else {
                     if (!is_null($product->stock)) {
+                        if ($product->stock < $detail->quantity) {
+                            throw ValidationException::withMessages([
+                                'order' => "Stock insuficiente para {$product->name}.",
+                            ]);
+                        }
                         $oldStock = $product->stock;
                         $product->decrement('stock', $detail->quantity);
                         InventoryLog::create([

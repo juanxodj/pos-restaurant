@@ -3,6 +3,9 @@
 .env
 .env.backup
 .env.production
+.env.staging
+.env.testing
+.env.*.local
 .phpactor.json
 .phpunit.result.cache
 /.fleet
@@ -16,6 +19,7 @@
 /public/build
 /public/hot
 /public/storage
+/backups
 /storage/*.key
 /storage/pail
 /vendor
